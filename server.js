@@ -4,37 +4,53 @@ import { YemotRouter } from "yemot-router2";
 import fs from "node:fs";
 import crypto from "node:crypto";
 
+// ---------- הגדרות ----------
+
 const TOKEN = process.env.YEMOT_TOKEN;
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+
 const MUSIC_SITE = "https://yt.yoredtube.duckdns.org";
 const SONG_EXT = (process.env.SONG_EXT || "/2/50").replace(/\/$/, "");
 const BACK_EXT = process.env.BACK_EXT || "/2";
-const BLOCK = (process.env.BLOCK_WORDS || "").split(",").map(x => x.trim()).filter(Boolean);
+
+const BLOCK = (process.env.BLOCK_WORDS || "")
+  .split(",")
+  .map(x => x.trim())
+  .filter(Boolean);
+
 const MAX_OPTIONS = 5;
 const CACHE_FILE = "/tmp/songs-cache.json";
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+// ---------- ניקוי טקסט להקראה ----------
+
 const say = s => String(s || "")
   .replace(/&amp;/g, " ")
   .replace(/\s&\s/g, " עם ")
-  .replace(/[^\u0590-\u05FFa-zA-Z0-9 ,]/g, " ")
-  .replace(/\s+/g, " ").trim();
+  .replace(/[.,!?;:׳״"'()[\]{}\-_|/\\]/g, " ")
+  .replace(/[^\u0590-\u05FFa-zA-Z0-9 ]/g, " ")
+  .replace(/\s+/g, " ")
+  .trim();
 
 let have = new Set();
+
 try {
   have = new Set(JSON.parse(fs.readFileSync(CACHE_FILE, "utf8")));
 } catch {}
 
 function saveCache() {
-  try { fs.writeFileSync(CACHE_FILE, JSON.stringify([...have])); } catch {}
+  try {
+    fs.writeFileSync(CACHE_FILE, JSON.stringify([...have]));
+  } catch {}
 }
 
 // ---------- הקלטה ותמלול ----------
 
 async function downloadRecording(recordPath) {
   let path = String(recordPath || "").trim();
+
   if (!path) throw new Error("לא התקבל נתיב הקלטה");
 
   if (!path.startsWith("ivr2:")) {
@@ -42,19 +58,26 @@ async function downloadRecording(recordPath) {
   }
 
   const params = new URLSearchParams({ token: TOKEN, path });
+
   const response = await fetch(
     "https://www.call2all.co.il/ym/api/DownloadFile?" + params
   );
 
-  if (!response.ok) throw new Error("שגיאה בהורדת ההקלטה");
+  if (!response.ok) {
+    throw new Error("שגיאה בהורדת ההקלטה");
+  }
 
   const buffer = Buffer.from(await response.arrayBuffer());
+
   if (!buffer.length) throw new Error("הקלטה ריקה");
+
   return buffer;
 }
 
 async function transcribeWithGemini(audio) {
-  if (!GEMINI_API_KEY) throw new Error("חסר GEMINI_API_KEY");
+  if (!GEMINI_API_KEY) {
+    throw new Error("חסר GEMINI_API_KEY");
+  }
 
   const response = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
@@ -88,13 +111,19 @@ async function transcribeWithGemini(audio) {
   );
 
   const result = await response.json().catch(() => ({}));
+
   if (!response.ok) {
-    throw new Error("Gemini " + response.status + " " +
-      JSON.stringify(result).slice(0, 300));
+    throw new Error(
+      "Gemini " + response.status + " " +
+      JSON.stringify(result).slice(0, 300)
+    );
   }
 
   return (result.candidates?.[0]?.content?.parts || [])
-    .map(p => p.text || "").join(" ").replace(/[\r\n]+/g, " ").trim();
+    .map(p => p.text || "")
+    .join(" ")
+    .replace(/[\r\n]+/g, " ")
+    .trim();
 }
 
 async function recordAndTranscribe(call) {
@@ -102,7 +131,10 @@ async function recordAndTranscribe(call) {
     crypto.randomBytes(3).toString("hex");
 
   const recordPath = await call.read(
-    [{ type: "text", data: "אמור את שם השיר או שם הזמר, ובסיום הקש סולמית" }],
+    [{
+      type: "text",
+      data: "אמור את שם השיר או שם הזמר, ובסיום הקש סולמית"
+    }],
     "record",
     {
       file_name: fileName,
@@ -113,25 +145,35 @@ async function recordAndTranscribe(call) {
   );
 
   console.log("Recording:", recordPath);
+
   const audio = await downloadRecording(recordPath);
   const transcript = await transcribeWithGemini(audio);
+
   console.log("Transcript:", transcript);
+
   return transcript;
 }
 
-// ---------- חיפוש באתר החדש ----------
+// ---------- חיפוש באתר ----------
 
 async function searchSongs(query) {
-  const url = MUSIC_SITE + "/api/search?q=" + encodeURIComponent(query);
+  const url = MUSIC_SITE + "/api/search?q=" +
+    encodeURIComponent(query);
+
   const response = await fetch(url, {
     headers: { "User-Agent": "Mozilla/5.0" },
     signal: AbortSignal.timeout(25000)
   });
 
-  if (!response.ok) throw new Error("שגיאת חיפוש: " + response.status);
+  if (!response.ok) {
+    throw new Error("שגיאת חיפוש: " + response.status);
+  }
 
   const data = await response.json();
-  if (!data.ok || !Array.isArray(data.results)) return [];
+
+  if (!data.ok || !Array.isArray(data.results)) {
+    return [];
+  }
 
   return data.results
     .filter(item => item.id && item.title)
@@ -144,7 +186,6 @@ async function searchSongs(query) {
       title: item.title,
       channel: item.channel || "",
       duration: item.duration || "",
-      // אם ה-API מחזיר קישור מלא, נשתמש בו.
       mp3: item.download_url || item.mp3 || item.url || ""
     }));
 }
@@ -174,15 +215,17 @@ function makeDownloadUrl(item) {
     return item.mp3;
   }
 
-  // הנחה ניסיונית לפי שני קישורי ההורדה שסופקו.
   const parts = String(item.title).split("|");
   const hebrew = hebrewSlug(parts[0]);
+
   const english = parts.length > 1
-    ? parts.slice(1).join(" ").replace(/[^a-zA-Z0-9]+/g, "_")
+    ? parts.slice(1).join(" ")
+        .replace(/[^a-zA-Z0-9]+/g, "_")
         .replace(/^_+|_+$/g, "")
     : "";
 
   const slug = [hebrew, english].filter(Boolean).join("_");
+
   return `${MUSIC_SITE}/dl/${item.id}_mp3/${slug}_${item.id.slice(0, 4)}.mp3`;
 }
 
@@ -190,23 +233,40 @@ function makeDownloadUrl(item) {
 
 const nameOf = item =>
   "s" + crypto.createHash("md5")
-    .update(item.id).digest("hex").slice(0, 10);
+    .update(item.id)
+    .digest("hex")
+    .slice(0, 10);
 
 async function upload(buffer, name) {
   const form = new FormData();
+
   form.append("token", TOKEN);
-  form.append("path", `ivr2:${SONG_EXT.replace(/^\//, "")}/${name}.wav`);
+  form.append(
+    "path",
+    `ivr2:${SONG_EXT.replace(/^\//, "")}/${name}.wav`
+  );
   form.append("convertAudio", "1");
-  form.append("file", new Blob([buffer], { type: "audio/mpeg" }), name + ".mp3");
+
+  form.append(
+    "file",
+    new Blob([buffer], { type: "audio/mpeg" }),
+    name + ".mp3"
+  );
 
   const response = await fetch(
     "https://www.call2all.co.il/ym/api/UploadFile",
-    { method: "POST", body: form }
+    {
+      method: "POST",
+      body: form
+    }
   );
 
   const result = await response.json().catch(() => ({}));
+
   if (result.responseStatus !== "OK") {
-    throw new Error("שגיאת העלאה לימות: " + JSON.stringify(result));
+    throw new Error(
+      "שגיאת העלאה לימות: " + JSON.stringify(result)
+    );
   }
 }
 
@@ -216,7 +276,9 @@ const failed = new Map();
 function ensure(item) {
   const name = nameOf(item);
 
-  if (have.has(name)) return { name, done: Promise.resolve() };
+  if (have.has(name)) {
+    return { name, done: Promise.resolve() };
+  }
 
   if (!jobs.has(name)) {
     failed.delete(name);
@@ -224,6 +286,7 @@ function ensure(item) {
     const promise = (async () => {
       try {
         const url = makeDownloadUrl(item);
+
         console.log("Trying MP3 URL:", url);
 
         const response = await fetch(url, {
@@ -232,25 +295,35 @@ function ensure(item) {
         });
 
         if (!response.ok) {
-          throw new Error("הורדת MP3 נכשלה: " + response.status);
+          throw new Error(
+            "הורדת MP3 נכשלה: " + response.status
+          );
         }
 
         const buffer = Buffer.from(await response.arrayBuffer());
-        if (!buffer.length) throw new Error("קובץ ריק");
 
-        const contentType = response.headers.get("content-type") || "";
+        if (!buffer.length) {
+          throw new Error("קובץ ריק");
+        }
+
+        const contentType =
+          response.headers.get("content-type") || "";
+
         if (contentType.includes("text/html")) {
           throw new Error("האתר החזיר דף במקום קובץ MP3");
         }
 
         await upload(buffer, name);
+
         have.add(name);
         saveCache();
+
         console.log("Song uploaded:", name);
 
       } catch (error) {
         console.error("Song error:", error.message);
         failed.set(name, error.message);
+
       } finally {
         jobs.delete(name);
       }
@@ -259,7 +332,10 @@ function ensure(item) {
     jobs.set(name, promise);
   }
 
-  return { name, done: jobs.get(name) };
+  return {
+    name,
+    done: jobs.get(name)
+  };
 }
 
 // ---------- שיחת ימות ----------
@@ -279,16 +355,26 @@ router.get("/", async call => {
 
       if (!said && attempt < 2) {
         await call.read(
-          [{ type: "text", data: "לא הצלחתי להבין, ננסה שוב" }],
+          [{
+            type: "text",
+            data: "לא הצלחתי להבין, ננסה שוב"
+          }],
           "tap",
-          { max_digits: 1, min_digits: 1, sec_wait: 2 }
+          {
+            max_digits: 1,
+            min_digits: 1,
+            sec_wait: 2
+          }
         );
       }
     }
 
-    if (!said) return call.go_to_folder(BACK_EXT);
+    if (!said) {
+      return call.go_to_folder(BACK_EXT);
+    }
 
     let items = [];
+
     try {
       items = await searchSongs(said);
     } catch (error) {
@@ -297,12 +383,20 @@ router.get("/", async call => {
 
     if (!items.length) {
       const key = String(await call.read(
-        [{ type: "text", data: "לא מצאתי שירים מתאימים. לחיפוש חדש הקש 1, ליציאה הקש 0" }],
+        [{
+          type: "text",
+          data: "לא מצאתי שירים מתאימים. לחיפוש חדש הקש 1, ליציאה הקש 0"
+        }],
         "tap",
-        { max_digits: 1, min_digits: 1, sec_wait: 8 }
+        {
+          max_digits: 1,
+          min_digits: 1,
+          sec_wait: 8
+        }
       ) || "");
 
       if (key === "1") continue;
+
       return call.go_to_folder(BACK_EXT);
     }
 
@@ -313,19 +407,30 @@ router.get("/", async call => {
     const pick = String(await call.read(
       [{
         type: "text",
-        data: `מצאתי תוצאות עבור ${say(said)}. ${menu}. לחיפוש חדש הקש 9, ליציאה הקש 0`
+        data:
+          `מצאתי תוצאות עבור ${say(said)}. ${menu}. ` +
+          "לחיפוש חדש הקש 9, ליציאה הקש 0"
       }],
       "tap",
-      { max_digits: 1, min_digits: 1, sec_wait: 15 }
+      {
+        max_digits: 1,
+        min_digits: 1,
+        sec_wait: 15
+      }
     ) || "");
 
-    if (pick === "0") return call.go_to_folder(BACK_EXT);
+    if (pick === "0") {
+      return call.go_to_folder(BACK_EXT);
+    }
+
     if (pick === "9") continue;
 
     const selected = items[Number(pick) - 1];
+
     if (!selected) continue;
 
     const { name, done } = ensure(selected);
+
     let ready = have.has(name);
     let giveUp = false;
 
@@ -336,18 +441,38 @@ router.get("/", async call => {
       ]);
 
       if (failed.has(name)) {
-        console.error("Download failed:", failed.get(name));
-        await call.read(
-          [{ type: "text", data: "לא הצלחתי להוריד את השיר הזה. אפשר לבחור שיר אחר." }],
-          "tap",
-          { max_digits: 1, min_digits: 1, sec_wait: 5 }
+        console.error(
+          "Download failed:",
+          failed.get(name)
         );
+
+        await call.read(
+          [{
+            type: "text",
+            data: "לא הצלחתי להוריד את השיר הזה. אפשר לבחור שיר אחר."
+          }],
+          "tap",
+          {
+            max_digits: 1,
+            min_digits: 1,
+            sec_wait: 5
+          }
+        );
+
         giveUp = true;
+
       } else if (!ready) {
         const key = String(await call.read(
-          [{ type: "text", data: "השיר עדיין בהכנה. להמשיך להמתין הקש 1, לחזרה הקש 0" }],
+          [{
+            type: "text",
+            data: "השיר עדיין בהכנה. להמשיך להמתין הקש 1, לחזרה הקש 0"
+          }],
           "tap",
-          { max_digits: 1, min_digits: 1, sec_wait: 8 }
+          {
+            max_digits: 1,
+            min_digits: 1,
+            sec_wait: 8
+          }
         ) || "");
 
         if (key === "0") giveUp = true;
@@ -358,11 +483,21 @@ router.get("/", async call => {
 
     const next = String(await call.read(
       [
-        { type: "file", data: `${SONG_EXT}/${name}.wav` },
-        { type: "text", data: "לשיר נוסף הקש 1, ליציאה הקש 0" }
+        {
+          type: "file",
+          data: `${SONG_EXT}/${name}.wav`
+        },
+        {
+          type: "text",
+          data: "לשיר נוסף הקש 1, ליציאה הקש 0"
+        }
       ],
       "tap",
-      { max_digits: 1, min_digits: 1, sec_wait: 10 }
+      {
+        max_digits: 1,
+        min_digits: 1,
+        sec_wait: 10
+      }
     ) || "");
 
     if (next !== "1") break;
@@ -375,12 +510,15 @@ router.get("/", async call => {
 
 const app = express();
 
-app.get("/", (req, res) => res.send("song line ok"));
+app.get("/", (req, res) => {
+  res.send("song line ok");
+});
 
 app.get("/test-search", async (req, res) => {
   try {
     const q = String(req.query.q || "ישי ריבו");
     const items = await searchSongs(q);
+
     res.json({
       ok: true,
       query: q,
@@ -390,8 +528,12 @@ app.get("/test-search", async (req, res) => {
         mp3: makeDownloadUrl(item)
       }))
     });
+
   } catch (error) {
-    res.status(500).json({ ok: false, error: error.message });
+    res.status(500).json({
+      ok: false,
+      error: error.message
+    });
   }
 });
 
