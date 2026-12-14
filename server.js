@@ -556,20 +556,29 @@ app.get("/", (req, res) => {
   res.send("song line ok");
 });
 
+
 app.get("/test-search", async (req, res) => {
   try {
     const q = String(req.query.q || "ישי ריבו");
-    const items = await searchSongs(q);
+    const url = `${MUSIC_SITE}/api/search?q=${encodeURIComponent(q)}`;
+
+    const response = await fetch(url);
+    const data = await response.json();
 
     res.json({
-      ok: true,
+      ok: response.ok,
+      status: response.status,
       query: q,
-      results: items.map(item => ({
-        id: item.id,
-        title: item.title,
-        mp3: makeDownloadUrl(item)
-      }))
+      raw: data
     });
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      error: String(err.message || err)
+    });
+  }
+});
+
 
   } catch (error) {
     console.error("Test search error:", errorText(error));
