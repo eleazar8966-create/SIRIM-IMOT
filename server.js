@@ -3,58 +3,83 @@ import express from "express";
 import { YemotRouter } from "yemot-router2";
 
 const TOKEN = process.env.YEMOT_TOKEN;
-const SONG_EXT = (process.env.SONG_EXT || "/2/50").replace(/\/$/, "");
-const BACK_EXT = process.env.BACK_EXT || "/2";
+const SONG_EXT = (process.env.SONG_EXT || "/2/50").replace(/^\/+|\/+$/g, "");
 
 const SONG_URL =
   "https://yt.yoredtube.duckdns.org/dl/7mmu6EzLZfM_mp3/yshy_rybv_hbvkr_yalh_Ishay_Ribo_Haboker_Yaal_7mmu.mp3";
 
+const FILE_NAME = "test-song";
+const FILE_PATH = `${SONG_EXT}/${FILE_NAME}`;
 const router = YemotRouter({ printLog: true });
 
-let ready = false;
 let preparing = null;
 
 async function prepareSong() {
-  if (ready) return;
+  if (!TOKEN) {
+    throw new Error("Missing YEMOT_TOKEN environment variable");
+  }
+
   if (preparing) return preparing;
 
   preparing = (async () => {
-    console.log("Downloading song...");
+    console.log("Downloading MP3:", SONG_URL);
+
     const response = await fetch(SONG_URL);
 
     if (!response.ok) {
-      throw new Error("MP3 download failed: " + response.status);
+      throw new Error(`MP3 download failed: HTTP ${response.status}`);
     }
 
     const buffer = Buffer.from(await response.arrayBuffer());
 
     if (!buffer.length) {
-      throw new Error("Empty MP3");
+      throw new Error("Downloaded MP3 is empty");
     }
 
+    console.log("MP3 downloaded:", buffer.length, "bytes");
+
     const form = new FormData();
+
     form.append("token", TOKEN);
-    form.append("path", `ivr2:${SONG_EXT.replace(/^\//, "")}/test-song.wav`);
+    form.append("path", `ivr2:${FILE_PATH}.wav`);
     form.append("convertAudio", "1");
     form.append(
       "file",
       new Blob([buffer], { type: "audio/mpeg" }),
-      "test-song.mp3"
+      "song.mp3"
     );
+
+    console.log("Uploading WAV to Yemot...");
 
     const upload = await fetch(
       "https://www.call2all.co.il/ym/api/UploadFile",
-      { method: "POST", body: form }
+      {
+        method: "POST",
+        body: form
+      }
     );
 
-    const result = await upload.json();
+    const uploadText = await upload.text();
 
-    if (result.responseStatus !== "OK") {
-      throw new Error("Yemot upload failed: " + JSON.stringify(result));
+    console.log("Yemot upload response:", uploadText);
+
+    if (!upload.ok) {
+      throw new Error(`Yemot upload HTTP error: ${upload.status}`);
     }
 
-    ready = true;
-    console.log("Song uploaded successfully");
+    let result;
+
+    try {
+      result = JSON.parse(uploadText);
+    } catch {
+      throw new Error("Yemot returned invalid JSON: " + uploadText);
+    }
+
+    if (result.responseStatus !== "OK") {
+      throw new Error("Yemot upload failed: " + uploadText);
+    }
+
+    console.log("Song uploaded successfully:", FILE_PATH);
   })();
 
   try {
@@ -66,35 +91,45 @@ async function prepareSong() {
 
 router.get("/", async (call) => {
   try {
-    await call.read([
-      { type: "text", data: "מכין את השיר להשמעה, נא להמתין" }
-    ]);
+    console.log("New song playback request");
 
     await prepareSong();
 
-    await call.read([
-      { type: "file", data: `${SONG_EXT}/test-song.wav` }
-    ]);
+    console.log("Starting playback:", FILE_PATH);
 
-    return call.go_to_folder(BACK_EXT);
+    return call.id_list_message([
+      {
+        type: "text",
+        data: "השיר מוכן, האזנה נעימה"
+      },
+      {
+        type: "file",
+        data: FILE_PATH
+      }
+    ]);
 
   } catch (error) {
-    console.error("SONG ERROR:", error);
-    await call.read([
-      { type: "text", data: "אירעה תקלה בהכנת השיר" }
+    console.error("SONG PLAYBACK ERROR:", error);
+
+    return call.id_list_message([
+      {
+        type: "text",
+        data: "אירעה תקלה בהכנת השיר. נא לנסות שוב מאוחר יותר"
+      }
     ]);
-    return call.go_to_folder(BACK_EXT);
   }
 });
 
 const app = express();
 
 app.get("/", (req, res) => {
-  res.send("Song test server is running");
+  res.send("Song Line Server is running");
 });
 
 app.use("/songs", router);
 
-app.listen(process.env.PORT || 3000, () => {
-  console.log("Song server listening");
+const PORT = process.env.PORT || 3000;
+
+app.listen(PORT, () => {
+  console.log("Song server listening on port", PORT);
 });
