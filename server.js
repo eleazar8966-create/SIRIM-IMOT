@@ -21,7 +21,6 @@ const BLOCK = (process.env.BLOCK_WORDS || "")
 const MAX_OPTIONS = 5;
 const CACHE_FILE = "/tmp/songs-cache.json";
 
-// ---------- כלים ----------
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 const say = s =>
@@ -574,6 +573,41 @@ const app = express();
 
 app.get("/", (req, res) => {
   res.send("song line ok");
+});
+
+// בדיקת חיבור לאתר השירים
+app.get("/check-music-site", async (req, res) => {
+  try {
+    const r = await fetch("https://yt.yoredtube.duckdns.org/", {
+      headers: {
+        "User-Agent": "Mozilla/5.0"
+      },
+      signal: AbortSignal.timeout(15000)
+    });
+
+    const html = await r.text();
+
+    const title = html.match(/<title[^>]*>(.*?)<\/title>/i);
+
+    const scripts = [
+      ...html.matchAll(/<script[^>]+src=["']([^"']+)["']/gi)
+    ].map(m => m[1]);
+
+    res.json({
+      success: r.ok,
+      status: r.status,
+      contentType: r.headers.get("content-type"),
+      pageTitle: title ? title[1] : "לא נמצא",
+      scripts,
+      pageLength: html.length
+    });
+
+  } catch (e) {
+    res.status(200).json({
+      success: false,
+      error: e.message
+    });
+  }
 });
 
 app.use("/songs", router);
