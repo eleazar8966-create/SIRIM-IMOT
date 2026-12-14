@@ -155,7 +155,7 @@ router.get("/", async (call) => {
 
     // 5. השמעה, ואחריה שאלה אם להמשיך
     const next = String((await call.read([
-      { type: "file", data: `${SONG_EXT}/${name}` },
+{ type: "file", data: `${SONG_EXT}/${name}.wav` },
       { type: "text", data: "לשיר נוסף הקש 1, ליציאה הקש 0" },
     ], "tap", { max_digits: 1, min_digits: 1, sec_wait: 10 })) || "");
     if (next !== "1") break;
