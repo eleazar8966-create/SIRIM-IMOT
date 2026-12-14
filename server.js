@@ -12,6 +12,7 @@ const GEMINI_MODEL = "gemini-3.5-flash-lite";
 const BLOG = (process.env.BLOG_URL || "https://newsmusic.blogspot.com").replace(/\/$/, "");
 const SONG_EXT = (process.env.SONG_EXT || "/2/50").replace(/\/$/, "");
 const BACK_EXT = process.env.BACK_EXT || "/2";
+
 const BLOCK = (process.env.BLOCK_WORDS || "")
   .split(",")
   .map(s => s.trim())
@@ -129,10 +130,15 @@ async function transcribeWithGemini(audioBuffer) {
         parts: [
           {
             text:
-              "תמלל במדויק את ההקלטה בעברית. " +
-              "המתקשר אומר שם של שיר או שם של מבצע. " +
-              "החזר רק את המילים שנאמרו, ללא הסברים וללא תוספות. " +
-              "אם לא נשמע דיבור ברור, החזר מילה ריקה."
+              "אתה מנוע תמלול מקצועי בעברית. " +
+              "האדם מחפש שיר, זמר, מבצע או יצירה. " +
+              "ייתכנו שמות פרטיים, שמות שירים ומילים באנגלית. " +
+              "הקש היטב לכל ההקלטה לפני התמלול. " +
+              "כתוב את המילים שנאמרו, בלי לתרגם ובלי להמציא. " +
+              "נסה לזהות שמות לפי ההקשר של חיפוש שירים. " +
+              "אל תחליף שמות פרטיים במילים דומות רק בגלל שהן נשמעות דומות. " +
+              "אם אינך בטוח במילה, אל תמציא מילה אחרת. " +
+              "החזר רק את התמלול, ללא הסברים."
           },
           {
             inlineData: {
@@ -220,6 +226,7 @@ async function feed(q) {
   return out;
 }
 
+// ---------- חיפוש שירים ----------
 async function searchBlog(said) {
   const words = said
     .replace(/[^\u0590-\u05FFa-zA-Z0-9 ]/g, " ")
