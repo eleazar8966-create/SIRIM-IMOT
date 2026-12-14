@@ -24,6 +24,29 @@ const CACHE_FILE = "/tmp/songs-cache.json";
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+// ---------- טיפול בשגיאות ----------
+
+function errorText(error) {
+  if (error instanceof Error) {
+    return error.stack || `${error.name}: ${error.message}`;
+  }
+
+  try {
+    return JSON.stringify(error);
+  } catch {
+    return String(error);
+  }
+}
+
+process.on("unhandledRejection", error => {
+  console.error("UNHANDLED REJECTION:", errorText(error));
+});
+
+process.on("uncaughtException", error => {
+  console.error("UNCAUGHT EXCEPTION:", errorText(error));
+  process.exit(1);
+});
+
 // ---------- ניקוי טקסט להקראה ----------
 
 const say = s => String(s || "")
@@ -43,7 +66,9 @@ try {
 function saveCache() {
   try {
     fs.writeFileSync(CACHE_FILE, JSON.stringify([...have]));
-  } catch {}
+  } catch (error) {
+    console.error("Cache save error:", errorText(error));
+  }
 }
 
 // ---------- הקלטה ותמלול ----------
@@ -51,7 +76,9 @@ function saveCache() {
 async function downloadRecording(recordPath) {
   let path = String(recordPath || "").trim();
 
-  if (!path) throw new Error("לא התקבל נתיב הקלטה");
+  if (!path) {
+    throw new Error("לא התקבל נתיב הקלטה");
+  }
 
   if (!path.startsWith("ivr2:")) {
     path = "ivr2:/" + path.replace(/^\/+/, "");
@@ -64,12 +91,14 @@ async function downloadRecording(recordPath) {
   );
 
   if (!response.ok) {
-    throw new Error("שגיאה בהורדת ההקלטה");
+    throw new Error("שגיאה בהורדת ההקלטה: " + response.status);
   }
 
   const buffer = Buffer.from(await response.arrayBuffer());
 
-  if (!buffer.length) throw new Error("הקלטה ריקה");
+  if (!buffer.length) {
+    throw new Error("הקלטה ריקה");
+  }
 
   return buffer;
 }
@@ -115,7 +144,7 @@ async function transcribeWithGemini(audio) {
   if (!response.ok) {
     throw new Error(
       "Gemini " + response.status + " " +
-      JSON.stringify(result).slice(0, 300)
+      JSON.stringify(result).slice(0, 500)
     );
   }
 
@@ -147,6 +176,8 @@ async function recordAndTranscribe(call) {
   console.log("Recording:", recordPath);
 
   const audio = await downloadRecording(recordPath);
+  console.log("Recording downloaded:", audio.length, "bytes");
+
   const transcript = await transcribeWithGemini(audio);
 
   console.log("Transcript:", transcript);
@@ -190,7 +221,7 @@ async function searchSongs(query) {
     }));
 }
 
-// ---------- יצירת קישור הורדה משוער ----------
+// ---------- יצירת קישור הורדה ----------
 
 function hebrewSlug(text) {
   const map = {
@@ -263,7 +294,7 @@ async function upload(buffer, name) {
 
   const result = await response.json().catch(() => ({}));
 
-  if (result.responseStatus !== "OK") {
+  if (!response.ok || result.responseStatus !== "OK") {
     throw new Error(
       "שגיאת העלאה לימות: " + JSON.stringify(result)
     );
@@ -321,8 +352,8 @@ function ensure(item) {
         console.log("Song uploaded:", name);
 
       } catch (error) {
-        console.error("Song error:", error.message);
-        failed.set(name, error.message);
+        console.error("Song error:", errorText(error));
+        failed.set(name, errorText(error));
 
       } finally {
         jobs.delete(name);
@@ -343,129 +374,50 @@ function ensure(item) {
 const router = YemotRouter({ printLog: true });
 
 router.get("/", async call => {
-  for (let round = 0; round < 15; round++) {
-    let said = "";
+  try {
+    for (let round = 0; round < 15; round++) {
+      let said = "";
 
-    for (let attempt = 0; attempt < 3 && !said; attempt++) {
-      try {
-        said = await recordAndTranscribe(call);
-      } catch (error) {
-        console.error("Transcription error:", error.message);
-      }
-
-      if (!said && attempt < 2) {
-        await call.read(
-          [{
-            type: "text",
-            data: "לא הצלחתי להבין, ננסה שוב"
-          }],
-          "tap",
-          {
-            max_digits: 1,
-            min_digits: 1,
-            sec_wait: 2
-          }
-        );
-      }
-    }
-
-    if (!said) {
-      return call.go_to_folder(BACK_EXT);
-    }
-
-    let items = [];
-
-    try {
-      items = await searchSongs(said);
-    } catch (error) {
-      console.error("Search error:", error.message);
-    }
-
-    if (!items.length) {
-      const key = String(await call.read(
-        [{
-          type: "text",
-          data: "לא מצאתי שירים מתאימים. לחיפוש חדש הקש 1, ליציאה הקש 0"
-        }],
-        "tap",
-        {
-          max_digits: 1,
-          min_digits: 1,
-          sec_wait: 8
+      for (let attempt = 0; attempt < 3 && !said; attempt++) {
+        try {
+          said = await recordAndTranscribe(call);
+        } catch (error) {
+          console.error("Transcription error:", errorText(error));
         }
-      ) || "");
 
-      if (key === "1") continue;
-
-      return call.go_to_folder(BACK_EXT);
-    }
-
-    const menu = items.map((item, i) =>
-      `לשיר ${i + 1}, ${say(item.title)}`
-    ).join(", ");
-
-    const pick = String(await call.read(
-      [{
-        type: "text",
-        data:
-          `מצאתי תוצאות עבור ${say(said)}. ${menu}. ` +
-          "לחיפוש חדש הקש 9, ליציאה הקש 0"
-      }],
-      "tap",
-      {
-        max_digits: 1,
-        min_digits: 1,
-        sec_wait: 15
+        if (!said && attempt < 2) {
+          await call.read(
+            [{
+              type: "text",
+              data: "לא הצלחתי להבין, ננסה שוב"
+            }],
+            "tap",
+            {
+              max_digits: 1,
+              min_digits: 1,
+              sec_wait: 2
+            }
+          );
+        }
       }
-    ) || "");
 
-    if (pick === "0") {
-      return call.go_to_folder(BACK_EXT);
-    }
+      if (!said) {
+        return call.go_to_folder(BACK_EXT);
+      }
 
-    if (pick === "9") continue;
+      let items = [];
 
-    const selected = items[Number(pick) - 1];
+      try {
+        items = await searchSongs(said);
+      } catch (error) {
+        console.error("Search error:", errorText(error));
+      }
 
-    if (!selected) continue;
-
-    const { name, done } = ensure(selected);
-
-    let ready = have.has(name);
-    let giveUp = false;
-
-    while (!ready && !giveUp) {
-      ready = await Promise.race([
-        done.then(() => have.has(name)),
-        sleep(8000).then(() => false)
-      ]);
-
-      if (failed.has(name)) {
-        console.error(
-          "Download failed:",
-          failed.get(name)
-        );
-
-        await call.read(
-          [{
-            type: "text",
-            data: "לא הצלחתי להוריד את השיר הזה. אפשר לבחור שיר אחר."
-          }],
-          "tap",
-          {
-            max_digits: 1,
-            min_digits: 1,
-            sec_wait: 5
-          }
-        );
-
-        giveUp = true;
-
-      } else if (!ready) {
+      if (!items.length) {
         const key = String(await call.read(
           [{
             type: "text",
-            data: "השיר עדיין בהכנה. להמשיך להמתין הקש 1, לחזרה הקש 0"
+            data: "לא מצאתי שירים מתאימים. לחיפוש חדש הקש 1, ליציאה הקש 0"
           }],
           "tap",
           {
@@ -475,35 +427,122 @@ router.get("/", async call => {
           }
         ) || "");
 
-        if (key === "0") giveUp = true;
+        if (key === "1") continue;
+
+        return call.go_to_folder(BACK_EXT);
       }
+
+      const menu = items.map((item, i) =>
+        `לשיר ${i + 1}, ${say(item.title)}`
+      ).join(", ");
+
+      const pick = String(await call.read(
+        [{
+          type: "text",
+          data:
+            `מצאתי תוצאות עבור ${say(said)}. ${menu}. ` +
+            "לחיפוש חדש הקש 9, ליציאה הקש 0"
+        }],
+        "tap",
+        {
+          max_digits: 1,
+          min_digits: 1,
+          sec_wait: 15
+        }
+      ) || "");
+
+      if (pick === "0") {
+        return call.go_to_folder(BACK_EXT);
+      }
+
+      if (pick === "9") continue;
+
+      const selected = items[Number(pick) - 1];
+
+      if (!selected) continue;
+
+      const { name, done } = ensure(selected);
+
+      let ready = have.has(name);
+      let giveUp = false;
+
+      while (!ready && !giveUp) {
+        ready = await Promise.race([
+          done.then(() => have.has(name)),
+          sleep(8000).then(() => false)
+        ]);
+
+        if (failed.has(name)) {
+          console.error("Download failed:", failed.get(name));
+
+          await call.read(
+            [{
+              type: "text",
+              data: "לא הצלחתי להוריד את השיר הזה. אפשר לבחור שיר אחר."
+            }],
+            "tap",
+            {
+              max_digits: 1,
+              min_digits: 1,
+              sec_wait: 5
+            }
+          );
+
+          giveUp = true;
+
+        } else if (!ready) {
+          const key = String(await call.read(
+            [{
+              type: "text",
+              data: "השיר עדיין בהכנה. להמשיך להמתין הקש 1, לחזרה הקש 0"
+            }],
+            "tap",
+            {
+              max_digits: 1,
+              min_digits: 1,
+              sec_wait: 8
+            }
+          ) || "");
+
+          if (key === "0") giveUp = true;
+        }
+      }
+
+      if (!ready) continue;
+
+      const next = String(await call.read(
+        [
+          {
+            type: "file",
+            data: `${SONG_EXT}/${name}.wav`
+          },
+          {
+            type: "text",
+            data: "לשיר נוסף הקש 1, ליציאה הקש 0"
+          }
+        ],
+        "tap",
+        {
+          max_digits: 1,
+          min_digits: 1,
+          sec_wait: 10
+        }
+      ) || "");
+
+      if (next !== "1") break;
     }
 
-    if (!ready) continue;
+    return call.go_to_folder(BACK_EXT);
 
-    const next = String(await call.read(
-      [
-        {
-          type: "file",
-          data: `${SONG_EXT}/${name}.wav`
-        },
-        {
-          type: "text",
-          data: "לשיר נוסף הקש 1, ליציאה הקש 0"
-        }
-      ],
-      "tap",
-      {
-        max_digits: 1,
-        min_digits: 1,
-        sec_wait: 10
-      }
-    ) || "");
+  } catch (error) {
+    console.error("CALL HANDLER ERROR:", errorText(error));
 
-    if (next !== "1") break;
+    try {
+      return call.go_to_folder(BACK_EXT);
+    } catch (exitError) {
+      console.error("RETURN TO FOLDER ERROR:", errorText(exitError));
+    }
   }
-
-  return call.go_to_folder(BACK_EXT);
 });
 
 // ---------- שרת ----------
@@ -530,9 +569,11 @@ app.get("/test-search", async (req, res) => {
     });
 
   } catch (error) {
+    console.error("Test search error:", errorText(error));
+
     res.status(500).json({
       ok: false,
-      error: error.message
+      error: errorText(error)
     });
   }
 });
