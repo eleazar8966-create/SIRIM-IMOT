@@ -55,6 +55,7 @@ const say = s => String(s || "")
   .replace(/[^\u0590-\u05FFa-zA-Z0-9 ]/g, " ")
   .replace(/\s+/g, " ")
   .trim();
+
 let have = new Set();
 
 try {
@@ -118,15 +119,15 @@ async function transcribeWithGemini(audio) {
         contents: [{
           parts: [
             {
-text:
-  "אתה מומחה לתמלול בקשות חיפוש בעברית. " +
-  "המתקשר אומר שם של זמר, שם של שיר או מילים מתוך שם שיר. " +
-  "חשוב במיוחד לדייק בשמות פרטיים, שמות משפחה ושמות שירים. " +
-  "אל תחליף שם שנשמע לא מוכר במילה עברית מוכרת יותר. " +
-  "אל תתקן שמות לפי ניחוש. " +
-  "שמור על המילים כפי שנשמעו, וכתוב אותן בעברית. " +
-  "החזר רק את התמלול, בלי הסברים ובלי סימני פיסוק. " +
-  "אם לא נשמע דיבור ברור, החזר ריק."
+              text:
+                "אתה מומחה לתמלול בקשות חיפוש בעברית. " +
+                "המתקשר אומר שם של זמר, שם של שיר או מילים מתוך שם שיר. " +
+                "חשוב במיוחד לדייק בשמות פרטיים, שמות משפחה ושמות שירים. " +
+                "אל תחליף שם שנשמע לא מוכר במילה עברית מוכרת יותר. " +
+                "אל תתקן שמות לפי ניחוש. " +
+                "שמור על המילים כפי שנשמעו, וכתוב אותן בעברית. " +
+                "החזר רק את התמלול, בלי הסברים ובלי סימני פיסוק. " +
+                "אם לא נשמע דיבור ברור, החזר ריק."
             },
             {
               inlineData: {
@@ -391,7 +392,7 @@ router.get("/", async call => {
           await call.read(
             [{
               type: "text",
-              data: "לא הצלחתי להבין, ננסה שוב"
+              data: "לא הצלחתי להבין ננסה שוב"
             }],
             "tap",
             {
@@ -419,7 +420,7 @@ router.get("/", async call => {
         const key = String(await call.read(
           [{
             type: "text",
-            data: "לא מצאתי שירים מתאימים. לחיפוש חדש הקש 1, ליציאה הקש 0"
+            data: "לא מצאתי שירים מתאימים לחיפוש חדש הקש 1 ליציאה הקש 0"
           }],
           "tap",
           {
@@ -441,10 +442,10 @@ router.get("/", async call => {
       const pick = String(await call.read(
         [{
           type: "text",
-       data: say(
-  `מצאתי תוצאות עבור ${said} ${menu} ` +
-  "לחיפוש חדש הקש 9, ליציאה הקש 0"
-)
+          data: say(
+            `מצאתי תוצאות עבור ${said} ${menu} ` +
+            "לחיפוש חדש הקש 9 ליציאה הקש 0"
+          )
         }],
         "tap",
         {
@@ -481,7 +482,7 @@ router.get("/", async call => {
           await call.read(
             [{
               type: "text",
-              data: "לא הצלחתי להוריד את השיר הזה. אפשר לבחור שיר אחר."
+              data: "לא הצלחתי להוריד את השיר הזה אפשר לבחור שיר אחר"
             }],
             "tap",
             {
@@ -497,7 +498,7 @@ router.get("/", async call => {
           const key = String(await call.read(
             [{
               type: "text",
-              data: "השיר עדיין בהכנה. להמשיך להמתין הקש 1, לחזרה הקש 0"
+              data: "השיר עדיין בהכנה להמשיך להמתין הקש 1 לחזרה הקש 0"
             }],
             "tap",
             {
@@ -521,7 +522,7 @@ router.get("/", async call => {
           },
           {
             type: "text",
-            data: "לשיר נוסף הקש 1, ליציאה הקש 0"
+            data: "לשיר נוסף הקש 1 ליציאה הקש 0"
           }
         ],
         "tap",
@@ -556,13 +557,17 @@ app.get("/", (req, res) => {
   res.send("song line ok");
 });
 
-
+// בדיקת החיפוש: מציגה את כל הנתונים שהאתר מחזיר
 app.get("/test-search", async (req, res) => {
   try {
     const q = String(req.query.q || "ישי ריבו");
     const url = `${MUSIC_SITE}/api/search?q=${encodeURIComponent(q)}`;
 
-    const response = await fetch(url);
+    const response = await fetch(url, {
+      headers: { "User-Agent": "Mozilla/5.0" },
+      signal: AbortSignal.timeout(25000)
+    });
+
     const data = await response.json();
 
     res.json({
@@ -571,14 +576,6 @@ app.get("/test-search", async (req, res) => {
       query: q,
       raw: data
     });
-  } catch (err) {
-    res.status(500).json({
-      ok: false,
-      error: String(err.message || err)
-    });
-  }
-});
-
 
   } catch (error) {
     console.error("Test search error:", errorText(error));
