@@ -4,69 +4,105 @@ import { YemotRouter } from "yemot-router2";
 import fs from "node:fs";
 import crypto from "node:crypto";
 
-// ---------- הגדרות ----------
 const TOKEN = process.env.YEMOT_TOKEN;
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
-const GEMINI_MODEL = "gemini-3.5-flash-lite";
-
-const BLOG = (process.env.BLOG_URL || "https://newsmusic.blogspot.com").replace(/\/$/, "");
+const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 const MUSIC_SITE = "https://yt.yoredtube.duckdns.org";
 const SONG_EXT = (process.env.SONG_EXT || "/2/50").replace(/\/$/, "");
 const BACK_EXT = process.env.BACK_EXT || "/2";
-
-const BLOCK = (process.env.BLOCK_WORDS || "")
-  .split(",")
-  .map(s => s.trim())
-  .filter(Boolean);
-
+const BLOCK = (process.env.BLOCK_WORDS || "").split(",").map(x => x.trim()).filter(Boolean);
 const MAX_OPTIONS = 5;
 const CACHE_FILE = "/tmp/songs-cache.json";
 
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-const say = s =>
-  String(s)
-    .replace(/&amp;/g, " ")
-    .replace(/\s&\s/g, " עם ")
-    .replace(/[^\u0590-\u05FFa-zA-Z0-9 ,]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-
-// ---------- סינון שירים באנגלית ----------
-function isHebrewSong(item) {
-  const title = String(item.title || "").trim();
-
-  // חייבת להופיע לפחות אות עברית אחת
-  if (!/[\u0590-\u05FF]/.test(title)) return false;
-
-  // לא מאפשרים כותרות שמכילות אותיות באנגלית
-  if (/[a-zA-Z]/.test(title)) return false;
-
-  return true;
-}
+const say = s => String(s || "")
+  .replace(/&amp;/g, " ")
+  .replace(/\s&\s/g, " עם ")
+  .replace(/[^\u0590-\u05FFa-zA-Z0-9 ,]/g, " ")
+  .replace(/\s+/g, " ").trim();
 
 let have = new Set();
-
 try {
   have = new Set(JSON.parse(fs.readFileSync(CACHE_FILE, "utf8")));
 } catch {}
 
-const saveCache = () => {
-  try {
-    fs.writeFileSync(CACHE_FILE, JSON.stringify([...have]));
-  } catch {}
-};
+function saveCache() {
+  try { fs.writeFileSync(CACHE_FILE, JSON.stringify([...have])); } catch {}
+}
 
-// ---------- הקלטה מימות ----------
-async function recordAudio(call) {
-  const fileName =
-    "stt" + Date.now() + crypto.randomBytes(3).toString("hex");
+// ---------- הקלטה ותמלול ----------
+
+async function downloadRecording(recordPath) {
+  let path = String(recordPath || "").trim();
+  if (!path) throw new Error("לא התקבל נתיב הקלטה");
+
+  if (!path.startsWith("ivr2:")) {
+    path = "ivr2:/" + path.replace(/^\/+/, "");
+  }
+
+  const params = new URLSearchParams({ token: TOKEN, path });
+  const response = await fetch(
+    "https://www.call2all.co.il/ym/api/DownloadFile?" + params
+  );
+
+  if (!response.ok) throw new Error("שגיאה בהורדת ההקלטה");
+
+  const buffer = Buffer.from(await response.arrayBuffer());
+  if (!buffer.length) throw new Error("הקלטה ריקה");
+  return buffer;
+}
+
+async function transcribeWithGemini(audio) {
+  if (!GEMINI_API_KEY) throw new Error("חסר GEMINI_API_KEY");
+
+  const response = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": GEMINI_API_KEY
+      },
+      body: JSON.stringify({
+        contents: [{
+          parts: [
+            {
+              text:
+                "תמלל בדיוק את ההקלטה בעברית. " +
+                "המתקשר אומר שם של שיר או שם של זמר. " +
+                "החזר רק את המילים שנאמרו, בלי הסברים. " +
+                "אל תנחש מילים שלא נשמעו. אם אין דיבור ברור החזר ריק."
+            },
+            {
+              inlineData: {
+                mimeType: "audio/wav",
+                data: audio.toString("base64")
+              }
+            }
+          ]
+        }],
+        generationConfig: { temperature: 0 }
+      })
+    }
+  );
+
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error("Gemini " + response.status + " " +
+      JSON.stringify(result).slice(0, 300));
+  }
+
+  return (result.candidates?.[0]?.content?.parts || [])
+    .map(p => p.text || "").join(" ").replace(/[\r\n]+/g, " ").trim();
+}
+
+async function recordAndTranscribe(call) {
+  const fileName = "stt" + Date.now() +
+    crypto.randomBytes(3).toString("hex");
 
   const recordPath = await call.read(
-    [{
-      type: "text",
-      data: "אמור את שם השיר או שם המבצע, ובסיום הקש סולמית"
-    }],
+    [{ type: "text", data: "אמור את שם השיר או שם הזמר, ובסיום הקש סולמית" }],
     "record",
     {
       file_name: fileName,
@@ -76,277 +112,145 @@ async function recordAudio(call) {
     }
   );
 
-  console.log("Recording path:", recordPath);
-
-  if (!recordPath || String(recordPath).trim() === "") {
-    throw new Error("לא התקבל נתיב הקלטה");
-  }
-
-  return String(recordPath).trim();
-}
-
-// ---------- הורדת ההקלטה מימות ----------
-async function downloadRecording(recordPath) {
-  let path = String(recordPath).trim();
-
-  if (!path.startsWith("ivr2:")) {
-    path = "ivr2:/" + path.replace(/^\/+/, "");
-  }
-
-  const params = new URLSearchParams({
-    token: TOKEN,
-    path
-  });
-
-  const url =
-    "https://www.call2all.co.il/ym/api/DownloadFile?" + params;
-
-  const response = await fetch(url);
-
-  if (!response.ok) {
-    throw new Error("שגיאה בהורדת הקלטה מימות: " + response.status);
-  }
-
-  const buffer = Buffer.from(await response.arrayBuffer());
-
-  if (!buffer.length) {
-    throw new Error("ההקלטה ריקה");
-  }
-
-  return buffer;
-}
-
-// ---------- תמלול באמצעות Gemini ----------
-async function transcribeWithGemini(audioBuffer) {
-  if (!GEMINI_API_KEY) {
-    throw new Error("חסר GEMINI_API_KEY ב-Render");
-  }
-
-  if (!audioBuffer || !audioBuffer.length) {
-    throw new Error("קובץ ההקלטה ריק");
-  }
-
-  const url =
-    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
-
-  const response = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": GEMINI_API_KEY
-    },
-    body: JSON.stringify({
-      contents: [{
-        role: "user",
-        parts: [
-          {
-            text:
-              "אתה מנוע תמלול מקצועי בעברית. " +
-              "האדם מחפש שיר או מבצע. " +
-              "כתוב את המילים שנאמרו, בלי לתרגם ובלי להמציא. " +
-              "החזר רק את התמלול, ללא הסברים."
-          },
-          {
-            inlineData: {
-              mimeType: "audio/wav",
-              data: audioBuffer.toString("base64")
-            }
-          }
-        ]
-      }]
-    })
-  });
-
-  const result = await response.json().catch(() => ({}));
-
-  if (!response.ok) {
-    throw new Error(
-      "שגיאת Gemini " + response.status + ": " +
-      JSON.stringify(result).slice(0, 700)
-    );
-  }
-
-  const transcript = (result.candidates?.[0]?.content?.parts || [])
-    .map(part => part.text || "")
-    .join(" ")
-    .replace(/[\r\n]+/g, " ")
-    .trim();
-
-  if (!transcript) {
-    throw new Error("Google לא החזירה תמלול");
-  }
-
-  console.log("Gemini transcript:", transcript);
+  console.log("Recording:", recordPath);
+  const audio = await downloadRecording(recordPath);
+  const transcript = await transcribeWithGemini(audio);
+  console.log("Transcript:", transcript);
   return transcript;
 }
 
-// ---------- הקלטה + הורדה + תמלול ----------
-async function recordAndTranscribe(call) {
-  const recordPath = await recordAudio(call);
-  const audioBuffer = await downloadRecording(recordPath);
-  return await transcribeWithGemini(audioBuffer);
-}
+// ---------- חיפוש באתר החדש ----------
 
-// ---------- חיפוש בבלוג ----------
-async function feed(q) {
-  const url =
-    `${BLOG}/feeds/posts/default?alt=json&max-results=30&q=${encodeURIComponent(q)}`;
-
+async function searchSongs(query) {
+  const url = MUSIC_SITE + "/api/search?q=" + encodeURIComponent(query);
   const response = await fetch(url, {
-    headers: {
-      "User-Agent": "Mozilla/5.0"
-    }
+    headers: { "User-Agent": "Mozilla/5.0" },
+    signal: AbortSignal.timeout(25000)
   });
 
-  if (!response.ok) {
-    throw new Error("שגיאה בחיפוש בבלוג: " + response.status);
-  }
+  if (!response.ok) throw new Error("שגיאת חיפוש: " + response.status);
 
-  const json = await response.json();
-  const out = [];
+  const data = await response.json();
+  if (!data.ok || !Array.isArray(data.results)) return [];
 
-  for (const entry of (json.feed && json.feed.entry) || []) {
-    const html = (entry.content && entry.content.$t) || "";
-
-    const match = html.match(
-      /https?:\/\/archive\.org\/download\/[^\s"'<>]+?\.mp3/i
-    );
-
-    if (!match) continue;
-
-    const title = (entry.title && entry.title.$t) || "";
-    const labels = (entry.category || []).map(c => c.term);
-    const blob = title + " " + labels.join(" ");
-
-    if (BLOCK.some(word => blob.includes(word))) continue;
-
-    const item = {
-      title,
-      labels,
-      mp3: match[0].replace(/&amp;/g, "&")
-    };
-
-    if (!isHebrewSong(item)) continue;
-
-    out.push(item);
-  }
-
-  return out;
+  return data.results
+    .filter(item => item.id && item.title)
+    .filter(item => !BLOCK.some(word =>
+      (item.title + " " + (item.channel || "")).includes(word)
+    ))
+    .slice(0, MAX_OPTIONS)
+    .map(item => ({
+      id: String(item.id),
+      title: item.title,
+      channel: item.channel || "",
+      duration: item.duration || "",
+      // אם ה-API מחזיר קישור מלא, נשתמש בו.
+      mp3: item.download_url || item.mp3 || item.url || ""
+    }));
 }
 
-// ---------- חיפוש שירים ----------
-async function searchBlog(said) {
-  const words = said
-    .replace(/[^\u0590-\u05FFa-zA-Z0-9 ]/g, " ")
-    .split(/\s+/)
-    .filter(word => word.length > 1);
+// ---------- יצירת קישור הורדה משוער ----------
 
-  if (!words.length) return [];
+function hebrewSlug(text) {
+  const map = {
+    "א":"a","ב":"b","ג":"g","ד":"d","ה":"h","ו":"v","ז":"z",
+    "ח":"ch","ט":"t","י":"y","כ":"k","ך":"k","ל":"l",
+    "מ":"m","ם":"m","נ":"n","ן":"n","ס":"s","ע":"",
+    "פ":"p","ף":"p","צ":"ts","ץ":"ts","ק":"k","ר":"r",
+    "ש":"sh","ת":"t"
+  };
 
-  let items = await feed(words.join(" "));
-
-  if (!items.length && words.length > 1) {
-    const map = new Map();
-
-    for (const word of words) {
-      for (const item of await feed(word)) {
-        map.set(item.mp3, item);
-      }
-    }
-
-    items = [...map.values()];
-  }
-
-  const score = item =>
-    words.filter(word =>
-      (item.title + " " + item.labels.join(" ")).includes(word)
-    ).length;
-
-  return items
-    .filter(isHebrewSong)
-    .sort((a, b) => score(b) - score(a))
-    .slice(0, MAX_OPTIONS);
+  return String(text || "")
+    .toLowerCase()
+    .split("")
+    .map(c => map[c] !== undefined ? map[c] : c)
+    .join("")
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
 }
 
-// ---------- שמירת שמות קבצים ----------
+function makeDownloadUrl(item) {
+  if (item.mp3 && /^https:\/\/.*\.mp3(?:\?.*)?$/i.test(item.mp3)) {
+    return item.mp3;
+  }
+
+  // הנחה ניסיונית לפי שני קישורי ההורדה שסופקו.
+  const parts = String(item.title).split("|");
+  const hebrew = hebrewSlug(parts[0]);
+  const english = parts.length > 1
+    ? parts.slice(1).join(" ").replace(/[^a-zA-Z0-9]+/g, "_")
+        .replace(/^_+|_+$/g, "")
+    : "";
+
+  const slug = [hebrew, english].filter(Boolean).join("_");
+  return `${MUSIC_SITE}/dl/${item.id}_mp3/${slug}_${item.id.slice(0, 4)}.mp3`;
+}
+
+// ---------- הורדה והעלאה לימות ----------
+
 const nameOf = item =>
   "s" + crypto.createHash("md5")
-    .update(item.mp3)
-    .digest("hex")
-    .slice(0, 10);
+    .update(item.id).digest("hex").slice(0, 10);
 
-// ---------- העלאת שיר לימות ----------
 async function upload(buffer, name) {
-  const path = `ivr2:${SONG_EXT}/${name}.wav`;
-
   const form = new FormData();
-
   form.append("token", TOKEN);
-  form.append("path", path);
+  form.append("path", `ivr2:${SONG_EXT.replace(/^\//, "")}/${name}.wav`);
   form.append("convertAudio", "1");
-
-  form.append(
-    "file",
-    new Blob([buffer], { type: "audio/mpeg" }),
-    name + ".mp3"
-  );
+  form.append("file", new Blob([buffer], { type: "audio/mpeg" }), name + ".mp3");
 
   const response = await fetch(
     "https://www.call2all.co.il/ym/api/UploadFile",
-    {
-      method: "POST",
-      body: form
-    }
+    { method: "POST", body: form }
   );
 
   const result = await response.json().catch(() => ({}));
-
-  if (!response.ok || result.responseStatus !== "OK") {
-    throw new Error("שגיאה בהעלאת השיר: " + JSON.stringify(result));
+  if (result.responseStatus !== "OK") {
+    throw new Error("שגיאת העלאה לימות: " + JSON.stringify(result));
   }
 }
 
-// ---------- ניהול הורדות ----------
 const jobs = new Map();
 const failed = new Map();
 
 function ensure(item) {
   const name = nameOf(item);
 
-  if (have.has(name)) {
-    return { name, done: Promise.resolve() };
-  }
+  if (have.has(name)) return { name, done: Promise.resolve() };
 
   if (!jobs.has(name)) {
     failed.delete(name);
 
     const promise = (async () => {
       try {
-        const response = await fetch(item.mp3, {
-          headers: { "User-Agent": "Mozilla/5.0" }
+        const url = makeDownloadUrl(item);
+        console.log("Trying MP3 URL:", url);
+
+        const response = await fetch(url, {
+          headers: { "User-Agent": "Mozilla/5.0" },
+          signal: AbortSignal.timeout(120000)
         });
 
         if (!response.ok) {
-          throw new Error("הורדת השיר נכשלה: " + response.status);
+          throw new Error("הורדת MP3 נכשלה: " + response.status);
         }
 
         const buffer = Buffer.from(await response.arrayBuffer());
+        if (!buffer.length) throw new Error("קובץ ריק");
 
-        if (!buffer.length) {
-          throw new Error("קובץ השיר ריק");
+        const contentType = response.headers.get("content-type") || "";
+        if (contentType.includes("text/html")) {
+          throw new Error("האתר החזיר דף במקום קובץ MP3");
         }
 
         await upload(buffer, name);
-
         have.add(name);
         saveCache();
-
         console.log("Song uploaded:", name);
 
       } catch (error) {
-        console.error("Song failed:", name, error.message);
+        console.error("Song error:", error.message);
         failed.set(name, error.message);
-
       } finally {
         jobs.delete(name);
       }
@@ -358,37 +262,11 @@ function ensure(item) {
   return { name, done: jobs.get(name) };
 }
 
-// ---------- הודעת שגיאה למתקשר ----------
-async function sayError(call, message) {
-  console.error(message);
+// ---------- שיחת ימות ----------
 
-  try {
-    await call.read(
-      [{
-        type: "text",
-        data: "אירעה תקלה זמנית, נא לנסות שוב מאוחר יותר"
-      }],
-      "tap",
-      {
-        max_digits: 1,
-        min_digits: 1,
-        sec_wait: 3
-      }
-    );
-  } catch {}
-}
-
-// ---------- מערכת השירים ----------
-const router = YemotRouter({
-  printLog: true
-});
+const router = YemotRouter({ printLog: true });
 
 router.get("/", async call => {
-  if (!TOKEN) {
-    console.error("Missing YEMOT_TOKEN");
-    return call.go_to_folder(BACK_EXT);
-  }
-
   for (let round = 0; round < 15; round++) {
     let said = "";
 
@@ -396,86 +274,58 @@ router.get("/", async call => {
       try {
         said = await recordAndTranscribe(call);
       } catch (error) {
-        console.error("Transcription failed:", error.message);
+        console.error("Transcription error:", error.message);
+      }
 
-        if (attempt < 2) {
-          await call.read(
-            [{ type: "text", data: "לא הצלחתי להבין, ננסה שוב" }],
-            "tap",
-            {
-              max_digits: 1,
-              min_digits: 1,
-              sec_wait: 2
-            }
-          );
-        }
+      if (!said && attempt < 2) {
+        await call.read(
+          [{ type: "text", data: "לא הצלחתי להבין, ננסה שוב" }],
+          "tap",
+          { max_digits: 1, min_digits: 1, sec_wait: 2 }
+        );
       }
     }
 
-    if (!said) {
-      return call.go_to_folder(BACK_EXT);
-    }
+    if (!said) return call.go_to_folder(BACK_EXT);
 
     let items = [];
-
     try {
-      items = await searchBlog(said);
+      items = await searchSongs(said);
     } catch (error) {
-      console.error("Search failed:", error.message);
+      console.error("Search error:", error.message);
     }
 
     if (!items.length) {
-      const key = String(
-        await call.read(
-          [{
-            type: "text",
-            data: "לא מצאתי שיר מתאים בעברית, לחיפוש חדש הקש 1, ליציאה הקש 0"
-          }],
-          "tap",
-          {
-            max_digits: 1,
-            min_digits: 1,
-            sec_wait: 8
-          }
-        ) || ""
-      );
+      const key = String(await call.read(
+        [{ type: "text", data: "לא מצאתי שירים מתאימים. לחיפוש חדש הקש 1, ליציאה הקש 0" }],
+        "tap",
+        { max_digits: 1, min_digits: 1, sec_wait: 8 }
+      ) || "");
 
       if (key === "1") continue;
       return call.go_to_folder(BACK_EXT);
     }
 
-    const menu = items
-      .map((item, index) => `לשיר ${index + 1}, ${say(item.title)}`)
-      .join(", ");
+    const menu = items.map((item, i) =>
+      `לשיר ${i + 1}, ${say(item.title)}`
+    ).join(", ");
 
-    const pick = String(
-      await call.read(
-        [{
-          type: "text",
-          data:
-            `שמעתי ${say(said)}, ${menu}, ` +
-            "לחיפוש חדש הקש 9, ליציאה הקש 0"
-        }],
-        "tap",
-        {
-          max_digits: 1,
-          min_digits: 1,
-          sec_wait: 15
-        }
-      ) || ""
-    );
+    const pick = String(await call.read(
+      [{
+        type: "text",
+        data: `מצאתי תוצאות עבור ${say(said)}. ${menu}. לחיפוש חדש הקש 9, ליציאה הקש 0`
+      }],
+      "tap",
+      { max_digits: 1, min_digits: 1, sec_wait: 15 }
+    ) || "");
 
-    if (pick === "0") {
-      return call.go_to_folder(BACK_EXT);
-    }
-
+    if (pick === "0") return call.go_to_folder(BACK_EXT);
     if (pick === "9") continue;
 
     const selected = items[Number(pick) - 1];
     if (!selected) continue;
 
     const { name, done } = ensure(selected);
-
     let ready = have.has(name);
     let giveUp = false;
 
@@ -486,36 +336,19 @@ router.get("/", async call => {
       ]);
 
       if (failed.has(name)) {
+        console.error("Download failed:", failed.get(name));
         await call.read(
-          [{
-            type: "text",
-            data: "השיר לא זמין כרגע, נסה שיר אחר"
-          }],
+          [{ type: "text", data: "לא הצלחתי להוריד את השיר הזה. אפשר לבחור שיר אחר." }],
           "tap",
-          {
-            max_digits: 1,
-            min_digits: 1,
-            sec_wait: 6
-          }
+          { max_digits: 1, min_digits: 1, sec_wait: 5 }
         );
-
         giveUp = true;
-
       } else if (!ready) {
-        const key = String(
-          await call.read(
-            [{
-              type: "text",
-              data: "השיר בהכנה, להמשך המתנה הקש 1, לחזרה הקש 0"
-            }],
-            "tap",
-            {
-              max_digits: 1,
-              min_digits: 1,
-              sec_wait: 4
-            }
-          ) || ""
-        );
+        const key = String(await call.read(
+          [{ type: "text", data: "השיר עדיין בהכנה. להמשיך להמתין הקש 1, לחזרה הקש 0" }],
+          "tap",
+          { max_digits: 1, min_digits: 1, sec_wait: 8 }
+        ) || "");
 
         if (key === "0") giveUp = true;
       }
@@ -523,26 +356,14 @@ router.get("/", async call => {
 
     if (!ready) continue;
 
-    const next = String(
-      await call.read(
-        [
-          {
-            type: "file",
-            data: `${SONG_EXT}/${name}`
-          },
-          {
-            type: "text",
-            data: "לשיר נוסף הקש 1, ליציאה הקש 0"
-          }
-        ],
-        "tap",
-        {
-          max_digits: 1,
-          min_digits: 1,
-          sec_wait: 10
-        }
-      ) || ""
-    );
+    const next = String(await call.read(
+      [
+        { type: "file", data: `${SONG_EXT}/${name}.wav` },
+        { type: "text", data: "לשיר נוסף הקש 1, ליציאה הקש 0" }
+      ],
+      "tap",
+      { max_digits: 1, min_digits: 1, sec_wait: 10 }
+    ) || "");
 
     if (next !== "1") break;
   }
@@ -551,97 +372,31 @@ router.get("/", async call => {
 });
 
 // ---------- שרת ----------
+
 const app = express();
 
-app.get("/", (req, res) => {
-  res.send("song line ok");
-});
+app.get("/", (req, res) => res.send("song line ok"));
 
-// ---------- בדיקת אתר השירים החדש ----------
-app.get("/check-music-site", async (req, res) => {
+app.get("/test-search", async (req, res) => {
   try {
-    const r = await fetch(MUSIC_SITE, {
-      headers: { "User-Agent": "Mozilla/5.0" },
-      signal: AbortSignal.timeout(20000)
-    });
-
-    const html = await r.text();
-
-    const getAttr = (tag, name) => {
-      const re = new RegExp(
-        name + '=["\\x27]([^"\\x27]*)["\\x27]',
-        "i"
-      );
-      const m = tag.match(re);
-      return m ? m[1] : "";
-    };
-
-    const forms = [...html.matchAll(/<form\b[^>]*>[\s\S]*?<\/form>/gi)]
-      .map(m => {
-        const form = m[0];
-        const opening = form.match(/<form\b[^>]*>/i)?.[0] || "";
-
-        const fields = [...form.matchAll(/<(input|button|select|textarea)\b[^>]*>/gi)]
-          .map(x => ({
-            tag: x[1],
-            type: getAttr(x[0], "type"),
-            name: getAttr(x[0], "name"),
-            placeholder: getAttr(x[0], "placeholder"),
-            value: getAttr(x[0], "value")
-          }));
-
-        return {
-          action: getAttr(opening, "action"),
-          method: getAttr(opening, "method"),
-          fields
-        };
-      });
-
-    const links = [...html.matchAll(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)]
-      .map(m => ({
-        url: m[1],
-        text: m[2].replace(/<[^>]*>/g, " ").trim()
-      }))
-      .filter(x => /mp3|download|הורד|להורדת|search|חיפוש/i.test(x.url + " " + x.text))
-      .slice(0, 40);
-
-    const inlineScripts = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)]
-      .map(m => m[1].slice(0, 5000))
-      .filter(Boolean)
-      .slice(0, 5);
-
-    const snippets = [];
-
-    for (const word of ["search", "download", "mp3", "חיפוש", "להורדת הקובץ"]) {
-      const index = html.toLowerCase().indexOf(word.toLowerCase());
-
-      if (index >= 0) {
-        snippets.push({
-          word,
-          text: html.slice(Math.max(0, index - 250), index + 700)
-        });
-      }
-    }
-
+    const q = String(req.query.q || "ישי ריבו");
+    const items = await searchSongs(q);
     res.json({
-      success: r.ok,
-      status: r.status,
-      forms,
-      links,
-      inlineScripts,
-      snippets
+      ok: true,
+      query: q,
+      results: items.map(item => ({
+        id: item.id,
+        title: item.title,
+        mp3: makeDownloadUrl(item)
+      }))
     });
-
-  } catch (e) {
-    res.status(500).json({
-      success: false,
-      error: e.message
-    });
+  } catch (error) {
+    res.status(500).json({ ok: false, error: error.message });
   }
 });
 
 app.use("/songs", router);
 
 app.listen(process.env.PORT || 3000, () => {
-  console.log("song line listening");
+  console.log("Song line listening");
 });
