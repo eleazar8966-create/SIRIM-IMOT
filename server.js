@@ -50,13 +50,11 @@ process.on("uncaughtException", error => {
 // ---------- ניקוי טקסט להקראה ----------
 
 const say = s => String(s || "")
-  .replace(/&amp;/g, " ")
+  .replace(/&amp;/gi, " ")
   .replace(/\s&\s/g, " עם ")
-  .replace(/[.,!?;:׳״"'()[\]{}\-_|/\\]/g, " ")
   .replace(/[^\u0590-\u05FFa-zA-Z0-9 ]/g, " ")
   .replace(/\s+/g, " ")
   .trim();
-
 let have = new Set();
 
 try {
@@ -439,9 +437,10 @@ router.get("/", async call => {
       const pick = String(await call.read(
         [{
           type: "text",
-          data:
-            `מצאתי תוצאות עבור ${say(said)}. ${menu}. ` +
-            "לחיפוש חדש הקש 9, ליציאה הקש 0"
+       data: say(
+  `מצאתי תוצאות עבור ${said} ${menu} ` +
+  "לחיפוש חדש הקש 9, ליציאה הקש 0"
+)
         }],
         "tap",
         {
