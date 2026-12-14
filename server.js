@@ -57,8 +57,8 @@ async function recordAudio(call) {
     {
       file_name: fileName,
       no_confirm_menu: false,
-      length_min: 1,
-      length_max: 8
+      min_length: 1,
+      max_length: 8
     }
   );
 
