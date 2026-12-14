@@ -134,6 +134,7 @@ router.get("/", async (call) => {
     const menu = items.map((it, i) => `לשיר ${i + 1}, ${say(it.title)}`).join(", ");
     const pick = String((await call.read([{ type: "text", data: `שמעתי ${say(said)}, ${menu}, לחיפוש חדש הקש 9, ליציאה הקש 0` }], "tap", { max_digits: 1, min_digits: 1, sec_wait: 15 })) || "");
     if (pick === "0") return call.go_to_folder(BACK_EXT);
+    if (pick === "9") continue;
     const sel = items[Number(pick) - 1];
     if (!sel) continue;
 
