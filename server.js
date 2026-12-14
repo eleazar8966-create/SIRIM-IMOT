@@ -205,6 +205,12 @@ async function searchSongs(query) {
 
   const data = await response.json();
 
+  // שורת בדיקה חשובה: מציגה ב-Render את התוצאה המקורית
+  console.log(
+    "RAW SONG SEARCH:",
+    JSON.stringify(data.results?.[0] ?? data).slice(0, 5000)
+  );
+
   if (!data.ok || !Array.isArray(data.results)) {
     return [];
   }
@@ -557,7 +563,7 @@ app.get("/", (req, res) => {
   res.send("song line ok");
 });
 
-// בדיקת החיפוש: מציגה את כל הנתונים שהאתר מחזיר
+// בדיקת החיפוש דרך הדפדפן
 app.get("/test-search", async (req, res) => {
   try {
     const q = String(req.query.q || "ישי ריבו");
@@ -569,6 +575,11 @@ app.get("/test-search", async (req, res) => {
     });
 
     const data = await response.json();
+
+    console.log(
+      "RAW SONG SEARCH:",
+      JSON.stringify(data.results?.[0] ?? data).slice(0, 5000)
+    );
 
     res.json({
       ok: response.ok,
