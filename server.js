@@ -2,26 +2,36 @@
 import express from "express";
 import { YemotRouter } from "yemot-router2";
 
+// הגדרות
 const TOKEN = process.env.YEMOT_TOKEN;
-const SONG_EXT = (process.env.SONG_EXT || "/2/50").replace(/^\/+|\/+$/g, "");
+
+const SONG_EXT = (process.env.SONG_EXT || "/2/50")
+  .replace(/^\/+|\/+$/g, "");
 
 const SONG_URL =
   "https://yt.yoredtube.duckdns.org/dl/7mmu6EzLZfM_mp3/yshy_rybv_hbvkr_yalh_Ishay_Ribo_Haboker_Yaal_7mmu.mp3";
 
-const FILE_NAME = "test-song";
+const FILE_NAME = "test_song";
 const FILE_PATH = `${SONG_EXT}/${FILE_NAME}`;
+
 const router = YemotRouter({ printLog: true });
 
-let preparing = null;
+let songReady = false;
+let preparingSong = null;
 
+// הכנת השיר והעלאתו לימות
 async function prepareSong() {
+  if (songReady) return;
+
   if (!TOKEN) {
-    throw new Error("Missing YEMOT_TOKEN environment variable");
+    throw new Error("Missing YEMOT_TOKEN");
   }
 
-  if (preparing) return preparing;
+  if (preparingSong) {
+    return preparingSong;
+  }
 
-  preparing = (async () => {
+  preparingSong = (async () => {
     console.log("Downloading MP3:", SONG_URL);
 
     const response = await fetch(SONG_URL);
@@ -49,7 +59,7 @@ async function prepareSong() {
       "song.mp3"
     );
 
-    console.log("Uploading WAV to Yemot...");
+    console.log("Uploading song to Yemot...");
 
     const upload = await fetch(
       "https://www.call2all.co.il/ym/api/UploadFile",
@@ -64,7 +74,7 @@ async function prepareSong() {
     console.log("Yemot upload response:", uploadText);
 
     if (!upload.ok) {
-      throw new Error(`Yemot upload HTTP error: ${upload.status}`);
+      throw new Error(`Upload HTTP error: ${upload.status}`);
     }
 
     let result;
@@ -72,54 +82,65 @@ async function prepareSong() {
     try {
       result = JSON.parse(uploadText);
     } catch {
-      throw new Error("Yemot returned invalid JSON: " + uploadText);
+      throw new Error("Invalid upload response");
     }
 
     if (result.responseStatus !== "OK") {
       throw new Error("Yemot upload failed: " + uploadText);
     }
 
+    songReady = true;
+
     console.log("Song uploaded successfully:", FILE_PATH);
+    console.log("Song duration:", result.duration);
   })();
 
   try {
-    await preparing;
+    await preparingSong;
   } finally {
-    preparing = null;
+    preparingSong = null;
   }
 }
 
+// שלוחת השמעת השיר
 router.get("/", async (call) => {
+  console.log("New song playback request");
+
   try {
-    console.log("New song playback request");
-
     await prepareSong();
+  } catch (error) {
+    console.error("SONG PREPARATION ERROR:", error);
 
-    console.log("Starting playback:", FILE_PATH);
+    return call.id_list_message(
+      [
+        {
+          type: "text",
+          data: "אירעה תקלה בהכנת השיר נא לנסות שוב מאוחר יותר"
+        }
+      ],
+      { removeInvalidChars: true }
+    );
+  }
 
-    return call.id_list_message([
+  console.log("Starting playback:", FILE_PATH);
+
+  // חשוב: נתיב מלא, ללא סיומת WAV
+  return call.id_list_message(
+    [
       {
         type: "text",
-        data: "השיר מוכן, האזנה נעימה"
+        data: "השיר מוכן האזנה נעימה"
       },
       {
         type: "file",
-        data: FILE_PATH
+        data: `/${FILE_PATH}`
       }
-    ]);
-
-  } catch (error) {
-    console.error("SONG PLAYBACK ERROR:", error);
-
-    return call.id_list_message([
-      {
-        type: "text",
-        data: "אירעה תקלה בהכנת השיר. נא לנסות שוב מאוחר יותר"
-      }
-    ]);
-  }
+    ],
+    { removeInvalidChars: true }
+  );
 });
 
+// שרת Express
 const app = express();
 
 app.get("/", (req, res) => {
