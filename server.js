@@ -668,6 +668,96 @@ app.get("/test-dl", async (req, res) => {
   }
 });
 
+// בדיקת כתובת אחת מתוך האתר: מה האתר מחזיר
+app.get("/test-url", async (req, res) => {
+  try {
+    const u = String(req.query.u || "");
+    if (!u.startsWith(MUSIC_SITE + "/")) {
+      return res.status(400).json({ error: "bad url" });
+    }
+    const r = await fetch(u, {
+      headers: { "User-Agent": "Mozilla/5.0" },
+      signal: AbortSignal.timeout(30000)
+    });
+    const type = r.headers.get("content-type") || "";
+    const body = type.includes("json") || type.includes("text")
+      ? (await r.text()).slice(0, 500)
+      : "(binary)";
+    res.json({ status: r.status, type, length: r.headers.get("content-length"), body });
+  } catch (e) {
+    res.status(500).json({ error: String(e) });
+  }
+});
+
+// סריקת האתר: מחפש בדפים ובקובצי ה-JavaScript שלו את בקשות ה-API וההורדה
+app.get("/site-scan", async (req, res) => {
+  try {
+    const get = async u => {
+      const r = await fetch(u, {
+        headers: { "User-Agent": "Mozilla/5.0" },
+        signal: AbortSignal.timeout(25000)
+      });
+      return { status: r.status, text: await r.text() };
+    };
+
+    const q = encodeURIComponent("ישי ריבו");
+    const pages = [
+      MUSIC_SITE + "/",
+      MUSIC_SITE + "/nokia",
+      MUSIC_SITE + "/nokia?q=" + q
+    ];
+
+    const sources = [];
+    const scripts = [];
+
+    for (const p of pages) {
+      try {
+        const { text } = await get(p);
+        sources.push({ name: p, text });
+
+        for (const m of text.matchAll(/<script[^>]+src=["']([^"']+)["']/gi)) {
+          const u = new URL(m[1], p).href;
+          if (u.startsWith(MUSIC_SITE) && !scripts.includes(u)) {
+            scripts.push(u);
+            try {
+              const s = await get(u);
+              sources.push({ name: u, text: s.text });
+            } catch {}
+          }
+        }
+      } catch (e) {
+        sources.push({ name: p, text: "" });
+      }
+    }
+
+    const api = new Set();
+    const dl = new Set();
+    const links = new Set();
+
+    for (const s of sources) {
+      for (const m of s.text.matchAll(/[^\n]{0,120}\/api\/[\w\/\-.?=&]*[^\n]{0,160}/gi)) {
+        api.add(m[0].trim().slice(0, 320));
+      }
+      for (const m of s.text.matchAll(/[^\n]{0,100}(?:\/dl\/|download|convert|prepare)[^\n]{0,140}/gi)) {
+        dl.add(m[0].trim().slice(0, 260));
+      }
+      for (const m of s.text.matchAll(/href=["']([^"']+)["']/gi)) {
+        if (/dl|mp3|download|convert|prepare/i.test(m[1])) links.add(m[1].slice(0, 300));
+      }
+    }
+
+    res.json({
+      pages: sources.filter(s => pages.includes(s.name)).map(s => ({ name: s.name, size: s.text.length })),
+      scripts,
+      api: [...api].slice(0, 40),
+      download: [...dl].slice(0, 40),
+      links: [...links].slice(0, 30)
+    });
+  } catch (e) {
+    res.status(500).json({ error: String(e) });
+  }
+});
+
 app.use("/songs", router);
 
 app.listen(process.env.PORT || 3000, () => {
