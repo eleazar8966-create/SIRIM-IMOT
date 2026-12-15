@@ -758,6 +758,35 @@ app.get("/site-scan", async (req, res) => {
   }
 });
 
+// מציג את קטעי הקוד של האתר שמתחילים הורדה ובודקים סטטוס עבודה
+app.get("/site-code", async (req, res) => {
+  try {
+    const r = await fetch(MUSIC_SITE + "/", {
+      headers: { "User-Agent": "Mozilla/5.0" },
+      signal: AbortSignal.timeout(25000)
+    });
+    const html = await r.text();
+
+    const cut = (needle, before, after) => {
+      const i = html.indexOf(needle);
+      if (i < 0) return `(לא נמצא: ${needle})`;
+      return html.slice(Math.max(0, i - before), i + after);
+    };
+
+    const out = [
+      "===== startDownload =====",
+      cut("async function startDownload", 0, 3500),
+      "",
+      "===== api/job =====",
+      cut("/api/job/", 1200, 1800)
+    ].join("\n");
+
+    res.type("text/plain; charset=utf-8").send(out);
+  } catch (e) {
+    res.status(500).type("text/plain").send(String(e));
+  }
+});
+
 app.use("/songs", router);
 
 app.listen(process.env.PORT || 3000, () => {
