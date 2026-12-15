@@ -19,6 +19,8 @@ const BLOCK = (process.env.BLOCK_WORDS || "")
   .filter(Boolean);
 
 const MAX_OPTIONS = 5;
+const MAX_SONG_SEC = Number(process.env.MAX_SONG_SEC || 900);
+const JOB_TIMEOUT_MS = Number(process.env.JOB_TIMEOUT_MS || 120000);
 const CACHE_FILE = "/tmp/songs-cache.json";
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -221,110 +223,121 @@ async function searchSongs(query) {
     .filter(item => !BLOCK.some(word =>
       (item.title + " " + (item.channel || "")).includes(word)
     ))
+    .filter(item => !item.duration_sec || item.duration_sec <= MAX_SONG_SEC)
     .slice(0, MAX_OPTIONS)
     .map(item => ({
       id: String(item.id),
       title: item.title,
       channel: item.channel || "",
       duration: item.duration || "",
+      durationSec: Number(item.duration_sec) || 0,
       mp3: item.download_url || item.mp3 || item.url || ""
     }));
 }
 
-// ---------- יצירת קישורי הורדה ----------
+// ---------- הכנת קובץ והורדה (לפי מנגנון האתר: /api/download ואז /api/job/...) ----------
 
-function hebrewSlug(text) {
-  const map = {
-    "א":"a","ב":"b","ג":"g","ד":"d","ה":"h","ו":"v","ז":"z",
-    "ח":"ch","ט":"t","י":"y","כ":"k","ך":"k","ל":"l",
-    "מ":"m","ם":"m","נ":"n","ן":"n","ס":"s","ע":"",
-    "פ":"p","ף":"p","צ":"ts","ץ":"ts","ק":"k","ר":"r",
-    "ש":"sh","ת":"t"
-  };
+const absUrl = u => new URL(u, MUSIC_SITE).href;
 
-  return String(text || "")
-    .toLowerCase()
-    .split("")
-    .map(c => map[c] !== undefined ? map[c] : c)
-    .join("")
-    .replace(/[^a-z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "");
+async function siteJson(path, options = {}) {
+  const r = await fetch(MUSIC_SITE + path, {
+    ...options,
+    headers: { "User-Agent": "Mozilla/5.0", ...(options.headers || {}) },
+    signal: AbortSignal.timeout(30000)
+  });
+
+  const data = await r.json().catch(() => ({}));
+
+  return { ok: r.ok, status: r.status, data };
 }
 
-// ניחוש (לא מאומת) של שם הקובץ, משמש רק כגיבוי
-function makeDownloadUrl(item) {
-  const parts = String(item.title).split("|");
-  const hebrew = hebrewSlug(parts[0]);
+// מבקש מהאתר להכין MP3, ממתין עד שהוא מוכן, ומחזיר את כתובת ההורדה
+async function requestMp3Url(item) {
+  const start = await siteJson("/api/download", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      video_id: item.id,
+      fmt: "mp3",
+      title: item.title || item.id,
+      channel: item.channel || "",
+      duration_sec: item.durationSec || 0
+    })
+  });
 
-  const english = parts.length > 1
-    ? parts.slice(1).join(" ")
-        .replace(/[^a-zA-Z0-9]+/g, "_")
-        .replace(/^_+|_+$/g, "")
-    : "";
+  console.log(
+    "DOWNLOAD JOB START:", start.status,
+    JSON.stringify(start.data).slice(0, 600)
+  );
 
-  const slug = [hebrew, english].filter(Boolean).join("_");
-
-  return `${MUSIC_SITE}/dl/${item.id}_mp3/${slug}_${item.id.slice(0, 4)}.mp3`;
-}
-
-// רשימת כתובות לנסות, לפי סדר: קישור מהאתר, ניחוש, ואז x.mp3
-function downloadCandidates(item) {
-  const list = [];
-
-  if (item.mp3) {
-    list.push(item.mp3.startsWith("http") ? item.mp3 : MUSIC_SITE + item.mp3);
+  if (!start.ok || !start.data.job) {
+    throw new Error(
+      `/api/download failed: ${start.status} ` +
+      JSON.stringify(start.data).slice(0, 300)
+    );
   }
 
-  list.push(makeDownloadUrl(item));
-  list.push(`${MUSIC_SITE}/dl/${item.id}_mp3/x.mp3`);
+  let job = start.data.job;
+  const deadline = Date.now() + JOB_TIMEOUT_MS;
 
-  return [...new Set(list)];
+  while (true) {
+    if (job.status === "ready" && job.download_url) {
+      return absUrl(job.download_url);
+    }
+
+    if (job.status === "error") {
+      throw new Error("site job error: " + (job.error || "unknown"));
+    }
+
+    if (Date.now() > deadline) {
+      throw new Error("site job timeout, last status: " + job.status);
+    }
+
+    if (!job.job_key) {
+      throw new Error("no job_key: " + JSON.stringify(job).slice(0, 300));
+    }
+
+    await sleep(1500);
+
+    const poll = await siteJson(
+      `/api/job/${encodeURIComponent(job.job_key)}`
+    );
+
+    if (poll.ok && poll.data.job) {
+      job = poll.data.job;
+      console.log("JOB:", job.status, job.progress ?? "");
+    }
+  }
 }
 
 async function fetchMp3(item) {
-  let lastError;
+  const url = await requestMp3Url(item);
 
-  for (const url of downloadCandidates(item)) {
-    try {
-      console.log("Trying MP3 URL:", url);
+  console.log("MP3 URL:", url);
 
-      const r = await fetch(url, {
-        headers: { "User-Agent": "Mozilla/5.0" },
-        signal: AbortSignal.timeout(120000)
-      });
+  const r = await fetch(url, {
+    headers: { "User-Agent": "Mozilla/5.0" },
+    signal: AbortSignal.timeout(120000)
+  });
 
-      const type = r.headers.get("content-type") || "";
+  const type = r.headers.get("content-type") || "";
 
-      if (!r.ok) {
-        lastError = new Error(`HTTP ${r.status} ${url}`);
-        console.error("MP3 try failed:", lastError.message);
-        continue;
-      }
-
-      if (type.includes("text/html")) {
-        lastError = new Error("HTML instead of MP3: " + url);
-        console.error("MP3 try failed:", lastError.message);
-        continue;
-      }
-
-      const buf = Buffer.from(await r.arrayBuffer());
-
-      if (buf.length < 10000) {
-        lastError = new Error(`Too small (${buf.length} bytes): ${url}`);
-        console.error("MP3 try failed:", lastError.message);
-        continue;
-      }
-
-      console.log("MP3 ok:", url, buf.length, "bytes");
-      return buf;
-
-    } catch (e) {
-      lastError = e;
-      console.error("MP3 try error:", errorText(e));
-    }
+  if (!r.ok) {
+    throw new Error(`MP3 download HTTP ${r.status} ${url}`);
   }
 
-  throw lastError || new Error("No download candidates");
+  if (type.includes("text/html") || type.includes("json")) {
+    throw new Error(`Not an MP3 (${type}): ${url}`);
+  }
+
+  const buf = Buffer.from(await r.arrayBuffer());
+
+  if (buf.length < 10000) {
+    throw new Error(`MP3 too small (${buf.length} bytes): ${url}`);
+  }
+
+  console.log("MP3 ok:", buf.length, "bytes");
+  return buf;
 }
 
 // ---------- העלאה לימות ----------
@@ -631,159 +644,36 @@ app.get("/test-search", async (req, res) => {
   }
 });
 
-// בדיקת כתובות ההורדה: מה האתר מחזיר לכל כתובת
+// בדיקת הורדה: מכין את השיר הראשון בחיפוש ובודק את הקישור (בלי להעלות לימות)
 app.get("/test-dl", async (req, res) => {
   try {
     const items = await searchSongs(String(req.query.q || "ישי ריבו"));
-    const out = [];
+    const item = items[0];
 
-    for (const item of items.slice(0, 2)) {
-      for (const url of downloadCandidates(item)) {
-        try {
-          const r = await fetch(url, {
-            headers: { "User-Agent": "Mozilla/5.0" },
-            signal: AbortSignal.timeout(30000)
-          });
+    if (!item) return res.json({ error: "no results" });
 
-          out.push({
-            title: item.title,
-            url,
-            status: r.status,
-            type: r.headers.get("content-type"),
-            length: r.headers.get("content-length")
-          });
+    const url = await requestMp3Url(item);
 
-          await r.body?.cancel();
+    const r = await fetch(url, {
+      headers: { "User-Agent": "Mozilla/5.0" },
+      signal: AbortSignal.timeout(60000)
+    });
 
-        } catch (e) {
-          out.push({ title: item.title, url, error: e.message });
-        }
-      }
-    }
+    const out = {
+      title: item.title,
+      id: item.id,
+      url,
+      status: r.status,
+      type: r.headers.get("content-type"),
+      length: r.headers.get("content-length")
+    };
+
+    await r.body?.cancel();
 
     res.json(out);
 
   } catch (e) {
     res.status(500).json({ error: String(e) });
-  }
-});
-
-// בדיקת כתובת אחת מתוך האתר: מה האתר מחזיר
-app.get("/test-url", async (req, res) => {
-  try {
-    const u = String(req.query.u || "");
-    if (!u.startsWith(MUSIC_SITE + "/")) {
-      return res.status(400).json({ error: "bad url" });
-    }
-    const r = await fetch(u, {
-      headers: { "User-Agent": "Mozilla/5.0" },
-      signal: AbortSignal.timeout(30000)
-    });
-    const type = r.headers.get("content-type") || "";
-    const body = type.includes("json") || type.includes("text")
-      ? (await r.text()).slice(0, 500)
-      : "(binary)";
-    res.json({ status: r.status, type, length: r.headers.get("content-length"), body });
-  } catch (e) {
-    res.status(500).json({ error: String(e) });
-  }
-});
-
-// סריקת האתר: מחפש בדפים ובקובצי ה-JavaScript שלו את בקשות ה-API וההורדה
-app.get("/site-scan", async (req, res) => {
-  try {
-    const get = async u => {
-      const r = await fetch(u, {
-        headers: { "User-Agent": "Mozilla/5.0" },
-        signal: AbortSignal.timeout(25000)
-      });
-      return { status: r.status, text: await r.text() };
-    };
-
-    const q = encodeURIComponent("ישי ריבו");
-    const pages = [
-      MUSIC_SITE + "/",
-      MUSIC_SITE + "/nokia",
-      MUSIC_SITE + "/nokia?q=" + q
-    ];
-
-    const sources = [];
-    const scripts = [];
-
-    for (const p of pages) {
-      try {
-        const { text } = await get(p);
-        sources.push({ name: p, text });
-
-        for (const m of text.matchAll(/<script[^>]+src=["']([^"']+)["']/gi)) {
-          const u = new URL(m[1], p).href;
-          if (u.startsWith(MUSIC_SITE) && !scripts.includes(u)) {
-            scripts.push(u);
-            try {
-              const s = await get(u);
-              sources.push({ name: u, text: s.text });
-            } catch {}
-          }
-        }
-      } catch (e) {
-        sources.push({ name: p, text: "" });
-      }
-    }
-
-    const api = new Set();
-    const dl = new Set();
-    const links = new Set();
-
-    for (const s of sources) {
-      for (const m of s.text.matchAll(/[^\n]{0,120}\/api\/[\w\/\-.?=&]*[^\n]{0,160}/gi)) {
-        api.add(m[0].trim().slice(0, 320));
-      }
-      for (const m of s.text.matchAll(/[^\n]{0,100}(?:\/dl\/|download|convert|prepare)[^\n]{0,140}/gi)) {
-        dl.add(m[0].trim().slice(0, 260));
-      }
-      for (const m of s.text.matchAll(/href=["']([^"']+)["']/gi)) {
-        if (/dl|mp3|download|convert|prepare/i.test(m[1])) links.add(m[1].slice(0, 300));
-      }
-    }
-
-    res.json({
-      pages: sources.filter(s => pages.includes(s.name)).map(s => ({ name: s.name, size: s.text.length })),
-      scripts,
-      api: [...api].slice(0, 40),
-      download: [...dl].slice(0, 40),
-      links: [...links].slice(0, 30)
-    });
-  } catch (e) {
-    res.status(500).json({ error: String(e) });
-  }
-});
-
-// מציג את קטעי הקוד של האתר שמתחילים הורדה ובודקים סטטוס עבודה
-app.get("/site-code", async (req, res) => {
-  try {
-    const r = await fetch(MUSIC_SITE + "/", {
-      headers: { "User-Agent": "Mozilla/5.0" },
-      signal: AbortSignal.timeout(25000)
-    });
-    const html = await r.text();
-
-    const cut = (needle, before, after) => {
-      const i = html.indexOf(needle);
-      if (i < 0) return `(לא נמצא: ${needle})`;
-      return html.slice(Math.max(0, i - before), i + after);
-    };
-
-    const out = [
-      "===== startDownload =====",
-      cut("async function startDownload", 0, 3500),
-      "",
-      "===== api/job =====",
-      cut("/api/job/", 1200, 1800)
-    ].join("\n");
-
-    res.type("text/plain; charset=utf-8").send(out);
-  } catch (e) {
-    res.status(500).type("text/plain").send(String(e));
   }
 });
 
